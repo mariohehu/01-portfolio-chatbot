@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f7f8fb;
+  --bg-card: #ffffff;
+  --text: #0e1726;
+  --text-muted: #5b6678;
+  --border: #e4e8f0;
+}
+
+.dark {
+  --bg: #0b1020;
+  --bg-card: #131a2c;
+  --text: #eef2f9;
+  --text-muted: #9aa6bd;
+  --border: #233048;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* Thin, theme-aware scrollbar for the chat panel */
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.chat-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+.chat-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+}
