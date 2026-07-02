@@ -14,22 +14,36 @@ type ClientMessage = { role: "user" | "assistant"; content: string };
 
 function clientIp(req: NextRequest): string {
   const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
+  if (fwd) {
+    const hops = fwd.split(",").map((h) => h.trim()).filter(Boolean);
+    // The left-most hop is client-supplied and trivially spoofable (a caller can send
+    // a different one on every request to dodge the rate limiter). Trust the
+    // right-most hop instead — it's appended by the nearest proxy in front of this
+    // server (e.g. the hosting platform's edge network) and reflects the actual
+    // connecting IP rather than an attacker-chosen value.
+    if (hops.length > 0) return hops[hops.length - 1];
+  }
   return req.headers.get("x-real-ip") ?? "anonymous";
 }
 
 /** Validate and trim the incoming message history into the Anthropic message shape. */
 function sanitize(messages: unknown): Anthropic.MessageParam[] | null {
   if (!Array.isArray(messages) || messages.length === 0) return null;
-  const trimmed = messages.slice(-MAX_MESSAGES) as ClientMessage[];
+  let trimmed = messages.slice(-MAX_MESSAGES) as ClientMessage[];
+  // Slicing to the last N messages can land on an assistant turn (the client sends
+  // its full alternating history with no cap of its own). The Anthropic API requires
+  // the first message to be from the user, so drop any leading non-user turns instead
+  // of rejecting an otherwise-valid, merely-long conversation outright.
+  const firstUserIndex = trimmed.findIndex((m) => m?.role === "user");
+  trimmed = firstUserIndex === -1 ? [] : trimmed.slice(firstUserIndex);
+  if (trimmed.length === 0) return null;
+
   const out: Anthropic.MessageParam[] = [];
   for (const m of trimmed) {
     if (!m || (m.role !== "user" && m.role !== "assistant")) return null;
     if (typeof m.content !== "string" || m.content.trim() === "") return null;
     out.push({ role: m.role, content: m.content.slice(0, MAX_CHARS) });
   }
-  // The Anthropic API requires the conversation to start with a user turn.
-  if (out[0].role !== "user") return null;
   return out;
 }
 
@@ -82,6 +96,7 @@ export async function POST(req: NextRequest) {
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
+      let deltaSent = false;
       try {
         const llmStream = client.messages.stream({
           model,
@@ -95,14 +110,24 @@ export async function POST(req: NextRequest) {
             event.type === "content_block_delta" &&
             event.delta.type === "text_delta"
           ) {
+            deltaSent = true;
             controller.enqueue(encoder.encode(event.delta.text));
           }
         }
         controller.close();
       } catch (err) {
         console.error("Chat stream error:", err);
-        // If the model call fails mid-flight, degrade to the offline answer.
-        controller.enqueue(encoder.encode(offlineAnswer(question)));
+        // If nothing has streamed yet, degrade to the full offline answer. If the
+        // model failed partway through, appending the full offline answer would
+        // concatenate it onto the partial live text with no separator — send a
+        // short interruption notice instead.
+        if (deltaSent) {
+          controller.enqueue(
+            encoder.encode("\n\n[Connection interrupted — please try again.]"),
+          );
+        } else {
+          controller.enqueue(encoder.encode(offlineAnswer(question)));
+        }
         controller.close();
       }
     },

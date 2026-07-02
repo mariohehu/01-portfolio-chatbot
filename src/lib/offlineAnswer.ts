@@ -28,13 +28,13 @@ export function offlineAnswer(question: string): string {
   }
 
   if (mentions("trading", "quant", "bot", "crypto", "donchian", "backtest")) {
-    const p = profile.projects.find((x) => x.title.includes("Trading"))!;
-    return `${p.description}\nHighlights:\n- ${p.highlights.join("\n- ")}`;
+    const p = profile.projects.find((x) => x.title.includes("Trading"));
+    if (p) return `${p.description}\nHighlights:\n- ${p.highlights.join("\n- ")}`;
   }
 
   if (mentions("biomed", "medical", "health", "ecg", "crispr", "βιοϊατ", "υγει")) {
-    const p = profile.projects.find((x) => x.title.includes("Biomedical"))!;
-    return `${p.description}\nProjects: ${p.highlights.join(", ")}.`;
+    const p = profile.projects.find((x) => x.title.includes("Biomedical"));
+    if (p) return `${p.description}\nProjects: ${p.highlights.join(", ")}.`;
   }
 
   if (mentions("project", "built", "work", "portfolio", "εργα", "projects")) {
