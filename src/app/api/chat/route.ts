@@ -8,6 +8,7 @@ export const runtime = "nodejs";
 
 const MAX_MESSAGES = 20;
 const MAX_CHARS = 2000;
+const MAX_BODY_BYTES = 500_000; // generous bound for a legitimate long chat session
 const DEFAULT_MODEL = "claude-opus-4-8";
 
 type ClientMessage = { role: "user" | "assistant"; content: string };
@@ -60,25 +61,63 @@ function textStreamResponse(text: string): Response {
   });
 }
 
+/**
+ * Read the request body as JSON while enforcing a hard byte cap, cancelling the
+ * stream as soon as it's exceeded instead of buffering an attacker-controlled
+ * payload of unbounded size. `Content-Length` alone isn't enough to rely on —
+ * it can be absent under chunked transfer or simply wrong — so the cap is
+ * enforced on the actual bytes read.
+ */
+async function readJsonWithLimit(req: NextRequest, maxBytes: number): Promise<unknown> {
+  const reader = req.body?.getReader();
+  if (!reader) return JSON.parse(await req.text());
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error("Request body too large.");
+    }
+    chunks.push(value);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(combined));
+}
+
 export async function POST(req: NextRequest) {
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return new Response("Invalid JSON body.", { status: 400 });
-  }
-
-  const messages = sanitize((body as { messages?: unknown })?.messages);
-  if (!messages) {
-    return new Response("Invalid 'messages' payload.", { status: 400 });
-  }
-
+  // Rate-limit BEFORE any body parsing — otherwise a client already over the
+  // limit still forces the server to fully parse (and previously, buffer with
+  // no size cap) each request body before being rejected.
   const { allowed, retryAfterSeconds } = checkRateLimit(clientIp(req));
   if (!allowed) {
     return new Response("Too many requests. Please slow down a moment.", {
       status: 429,
       headers: { "Retry-After": String(retryAfterSeconds) },
     });
+  }
+
+  let body: unknown;
+  try {
+    body = await readJsonWithLimit(req, MAX_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof Error && err.message === "Request body too large.") {
+      return new Response("Request body too large.", { status: 413 });
+    }
+    return new Response("Invalid JSON body.", { status: 400 });
+  }
+
+  const messages = sanitize((body as { messages?: unknown })?.messages);
+  if (!messages) {
+    return new Response("Invalid 'messages' payload.", { status: 400 });
   }
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
