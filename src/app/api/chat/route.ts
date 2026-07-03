@@ -43,6 +43,12 @@ function sanitize(messages: unknown): Anthropic.MessageParam[] | null {
   for (const m of trimmed) {
     if (!m || (m.role !== "user" && m.role !== "assistant")) return null;
     if (typeof m.content !== "string" || m.content.trim() === "") return null;
+    // The Anthropic API requires strict user/assistant alternation, not just a
+    // user-first array — reject a malformed history instead of forwarding a
+    // request Anthropic would reject anyway (this endpoint accepts arbitrary
+    // caller JSON, not only what the bundled ChatWidget happens to send).
+    const prev = out[out.length - 1];
+    if (prev && prev.role === m.role) return null;
     out.push({ role: m.role, content: m.content.slice(0, MAX_CHARS) });
   }
   return out;
@@ -172,7 +178,13 @@ export async function POST(req: NextRequest) {
     },
   });
 
+  // No "X-Mode" header here (unlike the offline-path response above): whether
+  // this stream actually stays live or falls back to the offline answer mid-
+  // request is only known once the stream runs, but headers must be fixed
+  // before that — a hardcoded "live" label would misreport the offline
+  // fallback case as live. The header isn't read by any client code, so
+  // omitting it here has no functional effect.
   return new Response(stream, {
-    headers: { "Content-Type": "text/plain; charset=utf-8", "X-Mode": "live" },
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
   });
 }
